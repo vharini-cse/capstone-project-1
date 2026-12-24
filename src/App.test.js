@@ -1,8 +1,13 @@
-import { render, screen } from '@testing-library/react';
-import App from './App';
+import { render, screen } from "@testing-library/react";
+import App from "./App";
 
-test('renders learn react link', () => {
+test("renders app header", () => {
   render(<App />);
-  const linkElement = screen.getByText(/learn react/i);
-  expect(linkElement).toBeInTheDocument();
+  expect(screen.getByText(/smart waste management/i)).toBeInTheDocument();
+});
+
+test("shows login and register links when logged out", () => {
+  render(<App />);
+  expect(screen.getByRole("link", { name: /login/i })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: /register/i })).toBeInTheDocument();
 });
