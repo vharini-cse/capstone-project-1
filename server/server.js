@@ -4,11 +4,14 @@ const express = require("express");
 const mongoose = require("mongoose");
 const cors = require("cors");
 const helmet = require("helmet");
-const rateLimit = require("express-rate-limit");
+const { rateLimit } = require("express-rate-limit");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 
 const app = express();
+// Render sits behind a reverse proxy; trust its forwarded IP for rate limiting.
+app.set("trust proxy", 1);
+
 const PORT = process.env.PORT || 5000;
 const MONGO_URI =
   process.env.MONGO_URI || "mongodb://127.0.0.1:27017/smart_waste_management";
@@ -16,9 +19,17 @@ const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || "http://localhost:3000";
 const JWT_SECRET = process.env.JWT_SECRET || "";
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "7d";
 
-const allowedOrigins = CLIENT_ORIGIN.split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+// Always allow local development and the Netlify frontend, plus any extra
+// comma-separated origins supplied through CLIENT_ORIGIN.
+const allowedOrigins = Array.from(
+  new Set([
+    "http://localhost:3000",
+    "https://main--capstone-project-1-9z2x.netlify.app",
+    ...CLIENT_ORIGIN.split(",")
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+  ])
+);
 
 app.use(
   helmet({
@@ -35,8 +46,9 @@ app.use(
       }
       return callback(new Error("Not allowed by CORS"));
     },
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allowedHeaders: ["Content-Type", "Authorization"],
+    optionsSuccessStatus: 204,
   })
 );
 
@@ -275,6 +287,17 @@ app.get("/", (req, res) => {
   res.json({ status: "ok", service: "Smart Waste Management API" });
 });
 
+// Deployment diagnostic (no secrets): confirms DB, JWT, and CORS state on Render.
+app.get("/api/health", (req, res) => {
+  res.json({
+    status: "ok",
+    service: "Smart Waste Management API",
+    dbConnected: mongoose.connection.readyState === 1,
+    jwtConfigured: Boolean(JWT_SECRET),
+    allowedOrigins,
+  });
+});
+
 // Register a normal user account.
 app.post("/api/auth/register", async (req, res) => {
   try {
@@ -329,7 +352,11 @@ app.post("/api/auth/register", async (req, res) => {
     if (error && error.code === 11000) {
       return res.status(409).json({ message: "An account with this email already exists." });
     }
-    return res.status(400).json({ message: "Could not register user." });
+    if (error && error.statusCode === 503) {
+      return res.status(503).json({ message: error.message });
+    }
+    console.error("Registration error:", error && error.message ? error.message : error);
+    return res.status(500).json({ message: "Could not register user." });
   }
 });
 
@@ -365,9 +392,11 @@ app.post("/api/auth/login", async (req, res) => {
     });
   } catch (error) {
     const status = error.statusCode || 500;
-    return res.status(status).json({
-      message: status === 503 ? error.message : "Could not log in.",
-    });
+    if (status === 503) {
+      return res.status(status).json({ message: error.message });
+    }
+    console.error("Login error:", error && error.message ? error.message : error);
+    return res.status(status).json({ message: "Could not log in." });
   }
 });
 
@@ -623,7 +652,16 @@ app.use((err, req, res, next) => {
   return res.status(500).json({ message: "Unexpected server error." });
 });
 
-// Connect to the local MongoDB database, then start the server
+if (!process.env.MONGO_URI && process.env.RENDER === "true") {
+  console.error(
+    "MONGO_URI is required on Render. Set it to your MongoDB Atlas SRV connection string."
+  );
+}
+if (!JWT_SECRET) {
+  console.warn("JWT_SECRET is not set; login and registration will fail until it is configured.");
+}
+
+// Connect to MongoDB, then start the server
 mongoose
   .connect(MONGO_URI)
   .then(async () => {
